@@ -10,10 +10,11 @@
 We look at the system at only two inputs, x₁ = 1 and x₂ = 2. The real system gives
 
 | | at x₁ | at x₂ |
-|---|---|---|
+|---|---|---|V
 | truth y(x) | 2.3 | 3.9 |
 
-The computer model is f(x, t) = t/4 + 2x + sin(tx), where t is a knob we can turn.
+The computer model is f(x, t) = t/4 + 2x + sin(tx), where the parameter t is a knob we can turn. Below, "knob" always means the
+parameter t, never the input x.
 
 Since there are only two inputs, every output is **a point in a plane**:
 
@@ -88,31 +89,74 @@ perpendicular to the aqua bar, which runs along the curve.
 
 ## 5. The same thing without pictures
 
-Call **g** the direction the model point moves when you turn the knob a tiny bit.
-In numbers, g = (∂f/∂t at x₁, ∂f/∂t at x₂), the gradient. At θ it is
-g = (1.250, 2.248).
+**In one sentence:** we write the loss at a perturbed parameter θ + δ, using a
+first-order Taylor expansion of the model, and ask what must be true for no small
+perturbation to lower it.
 
-Now turn the knob from θ to θ + δ, with δ tiny:
+**Vocabulary.** Keep these two apart:
 
-- the model point moves by about δ·g,
-- so the bias arrow shrinks by the same amount: the new bias is z − δ·g.
+| symbol | name | what it is |
+|---|---|---|
+| z_t = y − f(t) | **bias** | the gap between truth and model at parameter t |
+| δ | **perturbation** | a small change to the parameter t (never to the input x) |
 
-The new loss is the squared length of that new arrow. Expand the square:
+### Step 1: the gradient tells you how the model moves
 
-  |z − δ·g|²  =  |z|²  −  2δ (g · z)  +  δ² |g|²
+g = (∂f/∂t at x₁, ∂f/∂t at x₂) is how fast each model output changes per unit of t.
+At θ = 0.0227 it is g = (1.250, 2.248).
+
+Change the parameter from θ to θ + δ. Each output changes by about
+*slope × change*, so the model moves by about δ·g. This is the first-order Taylor
+expansion of the model:
+
+  f(θ + δ) ≈ f(θ) + δ·g
+
+With δ = 0.05:
+
+| | at x₁ | at x₂ |
+|---|---|---|
+| f(θ), θ = 0.0227 | 2.028 | 4.051 |
+| f(θ + δ), θ + δ = 0.0727 | 2.091 | 4.163 |
+| actual change | +0.063 | +0.112 |
+| predicted change δ·g = 0.05 × (1.250, 2.248) | +0.0625 | +0.1124 ✓ |
+
+### Step 2: the bias changes by the opposite amount
+
+The definition of the bias never changes. It is always truth minus model:
+
+  z_θ+δ = y − f(θ + δ) ≈ y − (f(θ) + δ·g) = (y − f(θ)) − δ·g = **z_θ − δ·g**
+
+- **δ·g** is the *change* in the model output.
+- The bias changes by the same amount with the opposite sign, because the truth
+  y doesn't move.
+- **z_θ − δ·g** is the *value* of the new bias: the old value minus that change.
+
+| | at x₁ | at x₂ |
+|---|---|---|
+| old bias z_θ = y − f(θ) | 0.272 | −0.151 |
+| shortcut z_θ − δ·g | 0.209 | −0.263 |
+| direct y − f(θ + δ) | 0.209 | −0.263 ✓ |
+
+### Step 3: put the new bias into the loss and expand the square
+
+The loss is the squared length of the bias, so
+
+  L(θ + δ) ≈ |z_θ − δ·g|²  =  |z_θ|²  −  2δ (g · z_θ)  +  δ² |g|²
 
 Read it term by term:
 
-- **|z|²** is the old loss.
+- **|z_θ|²** is the old loss, L(θ).
 - **δ² |g|²** is tiny, because δ² is tiny.
-- **−2δ (g · z)** is the only term that matters for small δ.
+- **−2δ (g · z_θ)** is the only term that matters for small δ.
 
-Suppose g · z were **not** zero, say positive. Then pick a small positive δ. The
+### Step 4: a minimum can't be improved, so the δ term must vanish
+
+Suppose g · z_θ were **not** zero, say positive. Then pick a small positive δ. The
 middle term is negative, so the loss goes **down**. But then θ wasn't the minimum,
-which is a contradiction. The same argument works if g · z is negative: pick a
-negative δ.
+which is a contradiction. If g · z_θ is negative, pick a negative δ instead; same
+contradiction.
 
-So at the minimum we must have
+So at the minimum the coefficient of δ must be zero:
 
   **g · z_θ = 0**
 
@@ -124,10 +168,21 @@ length.**
 
   1.250 × 0.272 + 2.248 × (−0.151) = 0.339 − 0.339 = 0 ✓
 
-**What if the condition fails?** Take t = −0.107. There, g = (1.244, 2.204) and
-z = (0.434, 0.140), so g · z = +0.847, not zero. The argument above says that
-turning the knob up should lower the loss. Indeed, moving to t = −0.057 drops the
-loss from 0.208 to 0.139. So t = −0.107 cannot be the best t for this loss.
+At θ the bias can only get longer under a perturbation. With δ = 0.05, |z|² goes
+from 0.097 to 0.113.
+
+### We never needed to know where θ is
+
+This argument is a **test you can apply to any candidate t**: perturb it a little
+each way and see whether the loss goes down. That can happen **exactly when
+g · z_t ≠ 0**. So whatever θ turns out to be, it must be a t where g · z_t = 0.
+We are deriving a property the minimum must have, not computing the minimum. It is
+like saying "wherever the bottom of the valley is, the ground there is flat."
+
+**A candidate that fails the test.** Take t = −0.107. There, g = (1.244, 2.204) and
+z_t = (0.434, 0.140), so g · z_t = +0.847, not zero. The test says that increasing t
+should lower the loss. Indeed, moving to t = −0.057 drops the loss from 0.208 to
+0.139. So t = −0.107 cannot be the best t for this loss.
 
 ---
 
@@ -238,6 +293,48 @@ Calibration is the same picture:
 
 ---
 
+## 10. A parameter can be defined only once: orthogonality *or* user knowledge
+
+So far every parameter was defined by the loss. Some parameters, though, have a
+physical meaning, and we may know something about them. The **mask S⊥** decides
+which parameters the loss defines (orthogonalised) and which are left to user
+knowledge (physical). Step 6 uses a two-parameter toy:
+
+- model: a straight line f(x, t) = t₁ + t₂x;
+- reality: a curve that bends, with initial slope ζ′(0) = 0.65;
+- t₁ is an offset, a tuning knob; t₂ is the physical initial slope.
+
+User knowledge is a statement about the bias. Here it is "the model's slope is
+exact at x = 0", that is **z′(0) = 0**. Since z_t′(0) = ζ′(0) − t₂, this says
+**t₂ = 0.65**. In other words, it defines t₂.
+
+The orthogonality condition for t₂, ∫ x · z dμ = 0, *also* defines t₂: it says
+"t₂ is the slope of the best-fitting line over [0, 4]", which is **t₂ = 0.192**.
+
+These are two definitions of the same number, and they disagree:
+
+| candidate | ∫ x · z dμ (orthogonality for t₂) | z′(0) (user knowledge) |
+|---|---|---|
+| best fit, t₂ = 0.192 | 0 ✓ | +0.458 ✗ |
+| physical, t₂ = 0.65 | −0.61 ✗ | 0 ✓ |
+
+No value of t₂ makes both zero. A prior that imposes both (pure Plumlee + z′(0) = 0)
+is still a valid GP for each candidate t, but for every candidate it rules out the
+bias that actually exists. The posterior is then a compromise between two
+contradictory statements, and t₂ means neither "best fit" nor "physical slope".
+
+Hence the rule: **each parameter is defined by exactly one source.**
+
+- parameters in S⊥: defined by the loss, through their orthogonality condition;
+- parameters outside S⊥: defined by user knowledge, through constraints on z.
+
+User knowledge must not pin a parameter that is in S⊥. "z(0) = 0", for example, says
+t₁ = ζ(0) = 1. It would clash with any mask that orthogonalises t₁, and it pairs
+with S⊥ = {t₂} instead. Kennedy & O'Hagan + user knowledge never clashes, because
+K&O'H defines no parameter through a loss. That is why step 6 compares against it.
+
+---
+
 ## Summary
 
 1. A wrong model can be split into "model + bias" in infinitely many ways. There
@@ -249,3 +346,6 @@ Calibration is the same picture:
 4. In calibration the bias is unknown, so this becomes a **constraint on the prior**:
    only biases perpendicular to the gradient are allowed. That removes the
    parameter–bias trade-off that makes Kennedy & O'Hagan's θ poorly identified.
+5. With several parameters, the mask S⊥ chooses which ones the loss defines. The
+   rest are defined by user knowledge about z. Never both for the same parameter:
+   the two definitions generally disagree.

@@ -1,8 +1,14 @@
 
 .claude/
 .worktreeinclude
+.venv
+
 CLAUDE.md
 
 .env
 
 *.png
+
+*.pycache
+*__pycache__
+*.ruff_cache
