@@ -78,6 +78,9 @@ class ParameterBox:
     def to_unit(self, t: np.ndarray) -> np.ndarray:
         return (np.asarray(t, dtype=float) - self.low) / self.width
 
+    def contains(self, t: np.ndarray) -> bool:
+        return bool(np.all(t >= self.low) and np.all(t <= self.high))
+
 
 class Simulator(ABC):
     """The expensive computer model f(x, t). It only knows how to be RUN."""
@@ -161,6 +164,20 @@ class GradientProvider(ABC):
     def gradient(self, x: np.ndarray, t: np.ndarray) -> np.ndarray:
         """G[i, k] = d f(x_i, t) / d t_k, shape (n, p)."""
 
+    def gram_error(self, x: np.ndarray, w: np.ndarray, t: np.ndarray) -> np.ndarray | None:
+        """How much the error of G is expected to add to  G^T diag(w) G, shape (p, p).
+
+        For a direction v in parameter space, v^T (gram_error) v is the expected
+        squared size of the error in the slope along v. None: this method does
+        not know its own error.
+        """
+        return self.expected_error(x, np.diag(w), t)
+
+    def expected_error(self, x: np.ndarray, A: np.ndarray, t: np.ndarray) -> np.ndarray | None:
+        """E[ Delta^T A Delta ], shape (p, p), with Delta the error of G and A any
+        (n, n) matrix. None: this method does not know its own error."""
+        return None
+
 
 class AnalyticGradient(GradientProvider):
     """The exact gradient, from a function (x, t) -> G that you supply.
@@ -175,6 +192,10 @@ class AnalyticGradient(GradientProvider):
 
     def gradient(self, x, t):
         return self.function(np.atleast_1d(x), np.atleast_1d(t))
+
+    def expected_error(self, x, A, t):
+        p = len(np.atleast_1d(t))
+        return np.zeros((p, p))
 
 
 # =============================================================================
@@ -346,6 +367,9 @@ class GPEmulator:
         self.log_params_ = min(fits, key=lambda fit: fit.fun).x
         self.lengthscale_, self._L, self._alpha, self.s2_ = self._solve(self.log_params_)
         self.nugget_ = float(np.exp(self.log_params_[-1]))
+        # How the outputs vary together, (n, n); its diagonal is s2_. The errors at
+        # neighbouring x are alike, because the output is a smooth curve.
+        self.output_covariance_ = self._centred.T @ self._alpha / len(self.T)
 
     # ---- prediction ---------------------------------------------------------
     def _dk(self, t: np.ndarray) -> np.ndarray:
@@ -363,14 +387,21 @@ class GPEmulator:
         """d mean / d t, shape (n, p). Dividing by the range undoes u = (t - low)/range."""
         return (self._dk(t) @ self._alpha).T / self.box.width
 
-    def gradient_sd(self, t: np.ndarray) -> np.ndarray:
-        """How unsure the emulator is about each entry of the gradient, shape (n, p).
+    def slope_covariance(self, t: np.ndarray) -> np.ndarray:
+        """Covariance between the p slopes of one output, divided by its s_j^2, (p, p).
 
-        Prior variance of a slope, s_j^2 / l_k^2, minus what the runs taught us.
+        Prior covariance of the slopes, diag(1 / l_k^2), minus what the runs
+        taught us. The off-diagonal terms matter: the runs may pin down
+        slope 1 + slope 2 while leaving slope 1 - slope 2 uncertain.
         """
         a = solve_triangular(self._L, self._dk(t).T, lower=True)       # (N, p)
-        v = np.clip(1.0 / self.lengthscale_**2 - np.sum(a**2, axis=0), 0.0, None)
-        return np.sqrt(np.outer(self.s2_, v)) / self.box.width
+        V = np.diag(1.0 / self.lengthscale_**2) - a.T @ a
+        return V / np.outer(self.box.width, self.box.width)
+
+    def gradient_sd(self, t: np.ndarray) -> np.ndarray:
+        """How unsure the emulator is about each entry of the gradient, shape (n, p)."""
+        v = np.clip(np.diag(self.slope_covariance(t)), 0.0, None)
+        return np.sqrt(np.outer(self.s2_, v))
 
 
 class GPEmulatorGradient(GradientProvider):
@@ -406,3 +437,11 @@ class GPEmulatorGradient(GradientProvider):
     def gradient_sd(self, x: np.ndarray, t: np.ndarray) -> np.ndarray:
         """Standard deviation of each entry of G: the emulator's own error bar."""
         return self.emulator.gradient_sd(t)[self._rows(x)]
+
+    def expected_error(self, x, A, t):
+        """The error of G at outputs i, j and slopes k, l has covariance S_ij C_kl,
+        with S the covariance of the outputs and C that of the slopes. Summing
+        over the outputs:  E[ Delta^T A Delta ] = (sum_ij A_ij S_ij) C."""
+        rows = self._rows(x)
+        S = self.emulator.output_covariance_[np.ix_(rows, rows)]
+        return float(np.sum(A * S)) * self.emulator.slope_covariance(t)

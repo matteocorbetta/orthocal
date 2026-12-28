@@ -11,7 +11,7 @@ Figures:
     step5b  the objective J(t) along a line, for each gradient (p = 8)
     step5c  the posterior of two of the parameters, for each gradient (p = 8)
     step5d  misplaced probability against the number of runs, for p = 2, 4, 8
-    step5e  why p = 8 is so much worse: a nearly singular H
+    step5e  why p = 8 is so much worse: constraints fainter than the error
 
 Two kinds of damage
 -------------------
@@ -30,15 +30,21 @@ direction right with any step. So do not read the 5% step as a recommendation.
 Why the damage explodes at p = 8 (step5e)
 -----------------------------------------
 The finite-difference angle is about the same for p = 4 and p = 8, yet the
-posterior is far worse. The culprit is H, the prior covariance of the p numbers
-ell_k = <g_k, z> that the prior sets to zero.
+posterior is far worse. The culprit is the smooth bias prior, through H, the
+prior covariance of the p numbers ell_k = <g_k, z> that the prior sets to zero.
 
-The bias prior is smooth: it hardly contains fast waves. So for a fast wave
-g_k, ell_k is almost zero already BEFORE we impose it. Its little variance is
-then comparable with what the ERROR of the gradient, which is not a fast wave,
-picks up from the smooth part of the bias. Imposing "ell_k = 0" with the wrong
-g_k forbids part of a perfectly plausible bias. Dividing by H does the
-amplification: the smaller the variance, the harder the constraint is enforced.
+A smooth prior acts like a blur: it hardly contains fast waves. So for a fast
+wave, ell is almost zero already BEFORE we impose it: a faint constraint. But it
+is still imposed exactly, and it always removes one shape from the allowed
+biases: the fast wave seen through the blur. Almost nothing of the wave gets
+through, while the slow part of the gradient ERROR gets through untouched. If the
+two are comparable, the prior forbids the wrong shape, one that a real bias
+could well have.
+
+eta (constraint_regularizer.py) measures this: the sd of the error divided by the
+sd of the constraint, for the worst MIX of constraints. Mixes matter. Taken one
+at a time, all 8 constraints are well above the error; some mix of the fastest
+waves is not (right panel).
 
 This happens with NO collinearity: the parameters here are independent.
 
@@ -244,57 +250,64 @@ class Step5:
                      f"{self.REPEATS} designs)", fontsize=12, color=COLOR_TEXT)
         return fig
 
-    def near_singular_H(self) -> Figure:
+    def faint_constraints(self) -> Figure:
         """Left: same gradient error, different smoothness of the bias prior.
-        Right: for each constraint, its prior sd against the part due to the error."""
+        Right: error / constraint, one parameter at a time and for the mixes."""
         fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
         print("\n  Central difference, 1% step: same gradient error, smoother and smoother "
               "bias prior")
-        print(f"    {'p':>2} {'lengthscale':>12} {'cond(H)':>9} {'angle':>6} {'misplaced':>10}")
+        print(f"    {'p':>2} {'lengthscale':>12} {'cond(H)':>9} {'angle':>6} {'eta':>7} "
+              f"{'misplaced':>10}")
         for p, color in self.P_COLORS.items():
             points = []
             for lengthscale in self.LENGTHSCALES:
                 pb = CalibrationProblem(p, bias_lengthscale=lengthscale)
                 cmp = PosteriorComparison(pb)
-                central = CentralDifference(pb.toy.simulator, 0.01)
-                G = pb.toy.exact.gradient(pb.xi, pb.theta)
-                angle = np.median([pb.toy.subspace_angle(pb.toy.exact.gradient(pb.xi, t),
-                                                         central.gradient(pb.xi, t))
-                                   for t in cmp.samples[:50]])
-                points.append((np.linalg.cond(pb.H(G)), cmp.misplaced(central)))
-                print(f"    {p:2d} {lengthscale:12g} {points[-1][0]:9.1e} {angle:5.1f}° "
+                exact, central = pb.toy.exact, CentralDifference(pb.toy.simulator, 0.01)
+                pairs = [(exact.gradient(pb.xi, t), central.gradient(pb.xi, t))
+                         for t in cmp.samples[:50]]
+                angle = np.median([pb.toy.subspace_angle(*pair) for pair in pairs])
+                eta = np.median([pb.true_error(*pair).eta for pair in pairs])
+                cond = np.linalg.cond(pb.H(exact.gradient(pb.xi, pb.theta)))
+                points.append((eta, cmp.misplaced(central)))
+                print(f"    {p:2d} {lengthscale:12g} {cond:9.1e} {angle:5.1f}° {eta:7.3f} "
                       f"{points[-1][1]:10.1%}")
             left.semilogx(*np.array(points).T, "o-", color=color, lw=2, ms=8, mec="white",
                           label=f"p = {p}")
+        left.axvline(1, color=COLOR_MUTED, lw=1.5, ls="--")
+        left.annotate("error = faintest constraint", (1, 0.03), xytext=(-5, 0), rotation=90,
+                      textcoords="offset points", fontsize=9, color=COLOR_MUTED, ha="right")
         left.set_ylim(0, 1.03)
-        left.set_xlabel("condition number of H  (→ smoother bias prior)")
+        left.set_xlabel("η: error / constraint, worst mix  (→ smoother bias prior)")
         left.set_ylabel("misplaced probability")
-        left.set_title("Central difference, 1% step: the same gradient error everywhere",
+        left.set_title("Central difference, 1% step: the same angle error everywhere",
                        fontsize=11, color=COLOR_TEXT)
         left.legend(fontsize=9, frameon=False)
 
         pb = self.problems[8]
-        near = pb.toy.points_near(pb.theta, 50, seed=5, rel_sd=0.01)
         central = CentralDifference(pb.toy.simulator, 0.01)
-        true_sd = np.sqrt(np.diag(pb.H(pb.toy.exact.gradient(pb.xi, pb.theta))))
-        error_sd = np.sqrt(np.mean([np.diag(pb.H(central.gradient(pb.xi, t)
-                                                 - pb.toy.exact.gradient(pb.xi, t)))
-                                    for t in near], axis=0))
+        near = [pb.true_error(pb.toy.exact.gradient(pb.xi, t), central.gradient(pb.xi, t))
+                for t in pb.toy.points_near(pb.theta, 50, seed=5, rel_sd=0.01)]
+        single = np.median([np.sqrt(np.diag(c.error) / np.diag(c.H)) for c in near], axis=0)
+        mixes = np.median([c.error_ratios() for c in near], axis=0)
+        print(f"  p = 8, lengthscale 0.1: largest error / constraint is {single.max():.2f} for a "
+              f"single parameter, {mixes.max():.2f} for a mix")
         k = np.arange(1, pb.p + 1)
-        right.semilogy(k, true_sd, "o-", color=COLOR_EXACT, lw=2, ms=8, mec="white",
-                       label="exact gradient")
-        right.semilogy(k, error_sd, "s-", color=COLOR_CENTRAL, lw=2, ms=8, mec="white",
-                       label="error of the central difference")
+        right.semilogy(k, mixes[::-1], "o-", color=COLOR_CENTRAL, lw=2, ms=8, mec="white",
+                       label="mixes of constraints, from clearest to faintest")
+        right.semilogy(k, single, "s-", color=COLOR_EXACT, lw=2, ms=8, mec="white",
+                       label="one parameter at a time (k = cycles of its wave)")
+        right.axhline(1, color=COLOR_MUTED, lw=1.5, ls="--")
         right.set_xticks(k)
-        right.set_xlabel("parameter k (number of cycles of its wave)")
-        right.set_ylabel("prior sd of ⟨g_k, bias⟩")
-        right.set_title("p = 8, lengthscale 0.1: fast waves barely exist in the bias prior",
+        right.set_xlabel("constraint")
+        right.set_ylabel("sd of the error / sd of the constraint")
+        right.set_title("p = 8, lengthscale 0.1: one at a time, the problem is invisible",
                         fontsize=11, color=COLOR_TEXT)
         right.legend(fontsize=9, frameon=False)
         for ax in (left, right):
             self._style(ax)
-        fig.suptitle("Step 5e - A nearly singular H amplifies the gradient error, "
-                     "even without collinearity", fontsize=12, color=COLOR_TEXT)
+        fig.suptitle("Step 5e - The same gradient error does much more harm when some "
+                     "constraints are faint", fontsize=12, color=COLOR_TEXT)
         return fig
 
     # ---- run ----------------------------------------------------------------------
@@ -308,7 +321,7 @@ class Step5:
                              (self.objective_along_a_line, "step5b_objective"),
                              (self.two_parameter_view, "step5c_two_parameters"),
                              (self.misplaced_against_runs, "step5d_misplaced"),
-                             (self.near_singular_H, "step5e_singular_H")):
+                             (self.faint_constraints, "step5e_faint_constraints")):
             figure().savefig(FIGURE_DIR / f"{name}.png", dpi=150)
 
 
