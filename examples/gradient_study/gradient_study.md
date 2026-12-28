@@ -24,6 +24,13 @@ what does it cost, and what goes wrong when the estimate is imperfect?
    it gets close to the posterior of the exact gradient, and $\eta$ tells when not to trust it. What
    limits it then is no longer the gradient, but how few runs a BO makes near the optimum.
 
+> **Corrected after the next study.** Sections 5 to 8 compare a "rough" and a "smooth" bias prior (lengthscales
+> 0.05 and 0.1), both chosen by hand. [The next study](../bias_hyperparameter_estimation/bias_hyperparameter_estimation.md)
+> estimates the lengthscale instead. In the toy with 8 parameters the data favour about 0.05 and clearly
+> reject 0.1. So the mechanism described here is right, but the damage reported for the smooth prior is
+> exaggerated, and one conclusion ("faint does not mean useless") was wrong. The text below is corrected. The
+> figures and their numbers are the original ones.
+
 **How to read this file.** Part I builds the intuition, with few formulas. Part II gives the
 math behind it, section by section. You should know roughly what a Gaussian process (GP) is. The
 orthogonality condition itself is explained in
@@ -242,15 +249,19 @@ for the same kind of gradient error.
 
 Making the prior smoother, and changing nothing else, makes the damage explode:
 
-| smoothness of the bias (lengthscale) | angle error | misplaced probability |
-|---|---|---|
-| 0.03 (rough) | 1.6° | 6% |
-| 0.05 | 1.6° | 6% |
-| 0.07 | 1.6° | 13% |
-| 0.10 | 1.6° | 70% |
-| 0.13 (smooth) | 1.6° | 95% |
+| assumed smoothness of the bias (lengthscale) | angle error | misplaced probability | how well it explains the data |
+|---|---|---|---|
+| 0.03 (rough) | 1.6° | 6% | 4 units below the best |
+| 0.05 | 1.6° | 6% | the best of these |
+| 0.07 | 1.6° | 13% | 3 units below |
+| 0.10 | 1.6° | 70% | 15 units below |
+| 0.13 (smooth) | 1.6° | 95% | 36 units below |
 
-*(8 parameters, central difference with a 1% step.)*
+*(8 parameters, central difference with a 1% step. Last column: log-likelihood at the best parameter, with the
+exact gradient.)*
+
+The last column was missing in the first version of this document, and it matters. The two worst rows assume a
+bias much smoother than the one in the data. We come back to this below.
 
 The number that does follow the damage is **η** (eta): the size of the error divided by the size of the
 faintest constraint, both seen through the blur. Well below 1, the constraints are the ones we wanted.
@@ -262,20 +273,47 @@ The right panel shows why this is easy to miss. Checked one parameter at a time,
 at least 6 times larger than its error. The trouble is in a *mix* of the two fastest waves, which is
 fainter than either of them.
 
-The GP suffers from this too, but more runs cure it. With 8 parameters and lengthscale 0.10, and half
-of the runs near the optimum:
+The GP suffers from this too, but more runs cure it. With 8 parameters, and half of the runs near the optimum:
 
-| source of the gradient | misplaced probability |
-|---|---|
-| none (KOH) | 99% |
-| forward difference, 1% step | 83% |
-| central difference, 1% step | 70% |
-| GP, 80 runs | 30% |
-| GP, 160 runs | 10% |
-| GP, 320 runs | 5% |
+| source of the gradient | lengthscale fixed at 0.10 | lengthscale learned from the data |
+|---|---|---|
+| none (KOH) | 99% | 94% |
+| forward difference, 1% step | 83% | 17% |
+| central difference, 1% step | 70% | 7% |
+| GP, 80 runs | 30% | 8% |
+| GP, 160 runs | 10% | 4% |
+| GP, 320 runs | 5% | 1% |
 
-The tempting fix is to delete the faint constraints. Even with the *exact* gradient, deleting the
-8th one misplaces about half of the posterior. Faint does not mean useless.
+### How much of this is real?
+
+In the last column nobody chooses the lengthscale. Every value has a say, in proportion to how well it explains
+the data. Most of the damage disappears, because the data give practically no weight to a lengthscale of 0.1
+or more.
+
+The bias of this toy is simply not that smooth. If a bias really *is*, the damage is real. In data sets
+made with a lengthscale of 0.2, imposing every constraint with a GP gradient (160 runs) misplaces 72% (median),
+even though the lengthscale used is the true one.
+So the lesson of this section stands, with one addition: **do not choose the smoothness of the bias by hand.**
+How to learn it, and what to do when the bias really is smooth, is the subject of
+[the next study](../bias_hyperparameter_estimation/bias_hyperparameter_estimation.md).
+
+### Can we delete a faint constraint?
+
+It depends on whether the assumed smoothness is right. With the *exact* gradient, deleting the faintest mix of
+constraints misplaces:
+
+| the bias in the data | assumed lengthscale | misplaced |
+|---|---|---|
+| really has lengthscale 0.1 or 0.2 | the true one | 2% |
+| really has lengthscale 0.05: nothing is very faint | the true one | 25% |
+| this toy: rougher than assumed | 0.1 | 41% |
+
+*(First two rows: median of 40 data sets.)*
+
+Only the last row was in the first version, and we concluded from it that "faint does not mean useless". The
+first row says otherwise. When the bias really is that smooth, the rule "the bias must not contain this wave"
+is true whether we impose it or not, so leaving it out costs almost nothing. Imposing it *wrongly* is what
+hurts. The 41% comes from assuming a smoothness that the data contradict.
 
 ## 6. Redundant parameters
 
@@ -366,7 +404,7 @@ almost impossible to invert:
 |---|---|---|
 | cause | the bias prior is smooth | two or more parameters do the same thing |
 | does the parameter matter? | yes | no |
-| is dropping it right? | no, it is harmful | yes |
+| is dropping it right? | only if the bias really is that smooth | yes |
 
 Looking at $\mathbf H$ cannot tell you which one you have. The diagnostic can, because it looks only
 at the gradients and never at the bias prior.
@@ -376,7 +414,8 @@ at the gradients and never at the bias prior.
 ## 7. What to do about it
 
 Knowing that a constraint is redundant or faint, how should we act? We compared five options with 8
-parameters:
+parameters, each with the rough prior (lengthscale 0.05, which the data accept) and with the smooth one (0.1, which
+they reject):
 
 | option | idea |
 |---|---|
@@ -406,26 +445,30 @@ remedy should change nothing (left). The second test uses a GP with 160 runs (ri
   about 45%, even with the exact gradient.
 - **Cutting eigenvalues of $\mathbf H$** works with a rough bias prior. With a smooth one it cuts the faint
   constraints as well, and misplaces 55% or more with the exact gradient. No tolerance works in both
-  situations.
-- **The soft constraint** disappointed us. We expected it to be the best choice, because it has nothing to
-  tune. It does cure the false hills. But softening a faint constraint goes halfway towards deleting it,
-  and faint does not mean useless.
+  situations. Part of that is the wrong lengthscale: with the lengthscale learned from the data the cost is
+  about 31%, and with data whose bias really is that smooth it is about 5%.
+- **The soft constraint** has nothing to tune, and it does cure the false hills. In this comparison it was a
+  disappointment, but the comparison was unfair to it. Softening a faint constraint goes halfway towards
+  deleting it, which is harmful only when the assumed smoothness is wrong. When the bias comes from the
+  prior and nothing is redundant, it is the *best* option (1 to 3% misplaced, 160 runs). It remains a poor one
+  with redundant parameters.
 - **Dropping the diagnosed directions** changes nothing when every parameter matters, and is among the best
-  when one does not. It is our choice. It decides once, from what the *model* does, and never mistakes a
-  faint constraint for a redundant one.
+  when one does not. It is our choice. It decides once, from what the *model* does, so it does not
+  depend on the smoothness we assume for the bias.
 
 It is not free. For the pair with $\rho = 0.999$ the dropped constraint was weak but real, and losing it
 misplaces about 25%.
 
 ### Why the hidden triple is still poor
 
-With a smooth prior and 160 runs, even the best options leave 64 to 79% misplaced for the triple. We dropped
-the right constraint, so what is left?
+With the smooth prior and 160 runs, even the best options leave 64 to 79% misplaced for the triple. With the rough
+one, which fits the data, dropping leaves 18%. That is much better, but not good. We dropped the right
+constraint, so what is left?
 
 The posterior is long and flat along the redundant direction, because nothing in the data limits it. It
 therefore reaches far from the runs, to places where the GP has not learned the gradient. Near the best
-parameter the remaining constraints are good ($\eta$ between 0.3 and 0.9). Where the posterior actually
-lies they are not ($\eta$ between 2 and 4).
+parameter the remaining constraints are good ($\eta$ between 0.3 and 0.9, smooth prior). Where the posterior
+actually lies they are not ($\eta$ between 2 and 4).
 
 The lesson is that a redundant direction should leave the **search** too, not only the constraints. That
 is the subject of section 8.
@@ -473,7 +516,8 @@ of the emulator change. For the hidden triple:
 | 80 | 29% → 9% | 80% → 32% |
 | 160 | 18% → 2% | 79% → 11% |
 
-This solves the problem that section 7 left open. When nothing is redundant, nothing changes.
+This solves the problem that section 7 left open. When nothing is redundant, nothing changes. The column to trust
+is the one for the rough prior; the data reject the other.
 
 ![Misplaced probability in each set of coordinates](figures/step8b_misplaced.png)
 
@@ -618,8 +662,9 @@ last 20 of the 60 runs in this way took the misplaced probability from 28% to 15
    wiggly your model is.
 3. Prefer finite differences only when runs are cheap and parameters few. Then use the central one,
    with a step well above the solver noise.
-4. Be careful with a very smooth bias prior and many parameters. The gradient must then be much
-   more accurate.
+4. Do not fix the smoothness of the bias by hand: average over it ([next study](../bias_hyperparameter_estimation/bias_hyperparameter_estimation.md)).
+   If the data say that the bias is smooth and there are many parameters, the gradient must be much more
+   accurate, or some constraints must be left out.
 5. Look for redundant *directions*, not pairs, and confirm a suspect with a few real runs. Then drop
    that direction, and nothing else, from the constraints. Take it out of the coordinates too only if runs are
    very scarce for the number of parameters.
@@ -637,8 +682,9 @@ reality:
 - Up to section 8 the runs were placed around the true answer. Only section 9 starts from nothing, with 4
   parameters, one bias prior and 10 loops for each treatment.
 - The posterior computed from the runs ignores the emulator's own uncertainty about the output.
-- With several parameters, the scale and smoothness of the bias were fixed, not estimated, and we
-  looked only at the posterior around the best parameter.
+- With several parameters, the scale and smoothness of the bias and the noise were fixed, not estimated, and we
+  looked only at the posterior around the best parameter. The smooth prior turned out to be one that the data
+  reject. The [next study](../bias_hyperparameter_estimation/bias_hyperparameter_estimation.md) estimates all three.
 - Collinearity in the toy is the same everywhere. In a real model it may exist only in part of the
   parameter space.
 - The wave toy flatters central differences: they get the direction of a sine wave's gradient right
@@ -649,7 +695,9 @@ reality:
 - In section 8 the emulator of $J$ was tested on values computed with the exact gradient, to look at one
   difficulty at a time.
 
-**What comes next.** Spending the last runs where the posterior is, instead of where a BO would look.
+**What comes next.** First, the numbers we fixed by hand:
+[estimating the bias hyperparameters](../bias_hyperparameter_estimation/bias_hyperparameter_estimation.md). Then,
+spending the last runs where the posterior is, instead of where a BO would look.
 
 ---
 
@@ -914,8 +962,36 @@ gradient picks a different one. (Similarity is the cosine of the angle between t
 > The mechanism table and the test below were computed separately for this document. No step of the
 > study prints them.
 
-**Deleting is not a cure.** With exact gradients at lengthscale 0.1, removing the 8th constraint
-misplaces 52% of the posterior. Removing the faintest eigenvector of $\mathbf H$ misplaces 41%.
+**What deleting a constraint does.** Leaving out the eigenvector $\mathbf v$ of $\mathbf H$, with eigenvalue
+$\lambda$, adds $\varphi_v(x)\varphi_v(x')$ to the kernel: the bias may now contain the shape $\varphi_v$. That is a
+problem only if $\varphi_v$ can be mistaken for the effect of a parameter. How much it looks like the
+gradient curves follows from its definition:
+
+$$
+\langle g_k, \varphi_v\rangle = \frac{(\mathbf H\mathbf v)_k}{\sqrt{\mathbf v^\top\mathbf H\mathbf v}} = \sqrt{\lambda}\; v_k .
+$$
+
+So the overlap *is* the faintness. Compare it with what the measurements can resolve, roughly the noise sd
+divided by $\sqrt n$, here $0.1/\sqrt{33} = 0.017$:
+
+| lengthscale | overlap $\sqrt\lambda$ of the faintest mix | misplaced by deleting it, bias drawn from this prior |
+|---|---|---|
+| 0.05 | 0.034 | 25% |
+| 0.1 | 0.0012 | 2% |
+| 0.2 | 0.000001 | 2% |
+
+*(Exact gradient, median of 40 data sets, worst 38%, 5% and 18%.)*
+
+A faint constraint that is imposed exactly, or not at all, gives nearly the same answer. Imposed with a wrong
+gradient it removes a different shape, one that the bias may well contain, and that is the damage of this
+section.
+
+This argument needs data that the prior can explain. In the toy of this study, lengthscale 0.1 cannot
+explain them, and there removing the 8th constraint misplaces 52%, and removing the faintest eigenvector 41%. With the
+lengthscale averaged out the two numbers are 33% and 32%: the data then select lengthscales near 0.05, where no
+constraint is very faint.
+
+> This table was also computed separately, as were the numbers for a learned lengthscale in sections 5 and 7.
 
 ## G. The collinearity diagnostic
 
@@ -1061,7 +1137,8 @@ quantities is not Gaussian.
 It is the same as saying that $\ell(z) = \mathbf 0$ was observed *with noise*. A mix with ratio
 $\eta_v^2 = \mathbf v^\top\mathbf E_{\mathbf H}\mathbf v / \mathbf v^\top\mathbf H\mathbf v$ is imposed with a strength of
 $1/(1+\eta_v^2)$: fully when $\eta_v \ll 1$, by half at $\eta_v = 1$, and hardly at all beyond. That is the
-right behaviour for a redundant direction. For a faint but real constraint it amounts to deleting it.
+right behaviour for a redundant direction. For a faint but real constraint it amounts to deleting it, which is
+harmless if the bias really is as smooth as assumed (section F), and harmful if not.
 
 **Why dropping a redundant direction is exact.** If $\mathbf G\mathbf v = \mathbf 0$, then
 $\langle\mathbf G\mathbf v, z\rangle = 0$ holds for every $z$. The constraint is empty, and the span of $\mathbf G$ is
@@ -1086,7 +1163,8 @@ $\hat\eta$:
 | above 1 | 26 | 77% | 17 to 100% |
 
 The spread is wide for two reasons. $\hat\eta$ is measured near $\theta$, not over the whole posterior, and it
-does not count the price of a direction that was dropped although it was slightly real.
+does not count the price of a direction that was dropped although it was slightly real. Half of the settings use
+the smooth prior that the data reject, so read the table as "a larger $\hat\eta$ is worse", not as a forecast.
 
 > The values of $\eta$ along the posterior of the triple, in section 7, were computed separately for this
 > document.
