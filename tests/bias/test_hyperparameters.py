@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from orthocal import FittedHyperparameters, FixedHyperparameters, OrthogonalBias
-from orthocal.bias.hyperparameters import Residuals
+from orthocal.bias.residuals import Residuals
 
 
 def test_plain_numbers_mean_one_output_and_one_input():
@@ -76,8 +76,7 @@ def test_the_fit_is_at_least_as_plausible_as_the_truth(drawn):
 
     data = Residuals(x, ((y - curves.unflatten(-1, (N, 2))) / SCALES).mT,
                      (g / SCALES[:, None]).movedim(-2, -3), SCALES)
-    used = [FittedHyperparameters._log_marginal(
-        data, h.bias_sd / SCALES, h.lengthscales, h.noise_sd / SCALES)
+    used = [data.evidence(h.bias_sd / SCALES, h.lengthscales, h.noise_sd / SCALES).total()
         for h in (fitted.hyperparameters, TRUE)]
     torch.testing.assert_close(used[0] - used[1], score - true_score, atol=1e-2, rtol=0)
 

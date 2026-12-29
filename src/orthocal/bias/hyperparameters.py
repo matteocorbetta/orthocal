@@ -1,35 +1,19 @@
-"""The numbers that describe the bias GP, for each output: given, or fitted to the data."""
+"""The numbers that describe the bias GP, for each output, and where they come from."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-import numpy as np
 import torch
-from scipy.optimize import minimize
 from torch import Tensor
 from torch.types import Number
 
-from orthocal.bias.kernel import squared_exponential
+if TYPE_CHECKING:
+    from orthocal.bias.residuals import Residuals
 
 type ArrayLike = Tensor | list | tuple | Number
-
-
-@dataclass(frozen=True)
-class Residuals:
-    """What the solver leaves unexplained at a few candidate t, divided by the scales.
-
-    x           operating points, (n, d)
-    r           measurements minus curve, (candidates, q, n)
-    g           df/dt along the directions that are imposed, (candidates, q, n, p)
-    scales      size of each output, (q,)
-    """
-
-    x: Tensor
-    r: Tensor
-    g: Tensor
-    scales: Tensor
 
 
 class Hyperparameters(ABC):
@@ -40,15 +24,20 @@ class Hyperparameters(ABC):
         """Do they fit an experiment with q outputs and d inputs?"""
 
     @abstractmethod
-    def fit(self, residuals: Residuals) -> FixedHyperparameters:
+    def fit(self, residuals: Residuals) -> Hyperparameters:
         """The values to use, given what the runs leave unexplained."""
 
 
-def _check_shapes(owner: Hyperparameters, expected: dict[str, tuple[int, ...]]) -> None:
-    for name, shape in expected.items():
-        found = tuple(getattr(owner, name).shape)
-        if found != shape:
-            raise ValueError(f"{name} has shape {found}, expected {shape}")
+def positive(name: str, values: ArrayLike) -> Tensor:
+    tensor = torch.atleast_1d(torch.as_tensor(values, dtype=torch.double))
+    if not (tensor > 0).all():
+        raise ValueError(f"{name} must be positive")
+    return tensor
+
+
+def check_shape(name: str, values: Tensor, expected: tuple[int, ...]) -> None:
+    if tuple(values.shape) != expected:
+        raise ValueError(f"{name} has shape {tuple(values.shape)}, expected {expected}")
 
 
 class FixedHyperparameters(Hyperparameters):
@@ -61,15 +50,14 @@ class FixedHyperparameters(Hyperparameters):
     """
 
     def __init__(self, bias_sd: ArrayLike, lengthscales: ArrayLike, noise_sd: ArrayLike):
-        self.bias_sd = torch.atleast_1d(torch.as_tensor(bias_sd, dtype=torch.double))
-        self.lengthscales = torch.atleast_2d(torch.as_tensor(lengthscales, dtype=torch.double))
-        self.noise_sd = torch.atleast_1d(torch.as_tensor(noise_sd, dtype=torch.double))
-        for name in ("bias_sd", "lengthscales", "noise_sd"):
-            if not (getattr(self, name) > 0).all():
-                raise ValueError(f"{name} must be positive")
+        self.bias_sd = positive("bias_sd", bias_sd)
+        self.lengthscales = torch.atleast_2d(positive("lengthscales", lengthscales))
+        self.noise_sd = positive("noise_sd", noise_sd)
 
     def check(self, q: int, d: int) -> None:
-        _check_shapes(self, {"bias_sd": (q,), "lengthscales": (q, d), "noise_sd": (q,)})
+        check_shape("bias_sd", self.bias_sd, (q,))
+        check_shape("lengthscales", self.lengthscales, (q, d))
+        check_shape("noise_sd", self.noise_sd, (q,))
 
     def fit(self, residuals: Residuals) -> FixedHyperparameters:
         return self
@@ -81,87 +69,41 @@ class FixedHyperparameters(Hyperparameters):
             + ", ".join(f"{v:.3g}" for v in lengths) for j, (sd, noise, lengths) in enumerate(rows))
 
 
-class FittedHyperparameters(Hyperparameters):
-    """One best set of values: those under which the measurements are most plausible.
+class WeightedHyperparameters(Hyperparameters):
+    """Many sets of values, to average over. Made by AveragedHyperparameters.
 
-    The bias is what the solver leaves unexplained, so it depends on t. We look at a few
-    candidates, the best runs, and maximise log p(y | t, hyperparameters) over both.
-
-    noise_sd   the measurement error, one per output, if you know it. Worth giving: with few
-               measurements, the fit may take the noise for bias, and is then too sure of t.
-
-    The fit stays inside these limits. Sizes are fractions of the scale of the output, and
-    lengthscales are fractions of the range of the input.
+    log_weights   what to add to log p(y | t, set) before summing over the sets
+    shares        how likely each set is at the best runs; they sum to 1. Only for reading: at
+                  each t the shares are computed again.
     """
 
-    BIAS_SD, NOISE_SD, LENGTHSCALE = (0.03, 3.0), (0.01, 1.0), (0.05, 3.0)
-    #: The fit starts from every pair of these. It is then completed from the best few.
-    START_NOISE, START_LENGTHSCALE, COMPLETED = (0.03, 0.2), (0.1, 0.3, 1.0), 2
-
-    def __init__(self, noise_sd: ArrayLike | None = None):
-        self.noise_sd = None if noise_sd is None else torch.atleast_1d(
-            torch.as_tensor(noise_sd, dtype=torch.double))
-        if self.noise_sd is not None and not (self.noise_sd > 0).all():
-            raise ValueError("noise_sd must be positive")
+    def __init__(self, sets: Sequence[FixedHyperparameters], log_weights: Tensor, shares: Tensor):
+        self.sets, self.log_weights, self.shares = tuple(sets), log_weights, shares
 
     def check(self, q: int, d: int) -> None:
-        if self.noise_sd is not None:
-            _check_shapes(self, {"noise_sd": (q,)})
+        for values in self.sets:
+            values.check(q, d)
 
-    def fit(self, residuals: Residuals) -> FixedHyperparameters:
-        """Everything is fitted on a log scale, all outputs together: the condition ties them."""
-        (_, q, _), d, scales = residuals.r.shape, residuals.x.shape[1], residuals.scales
-        width = residuals.x.max(dim=0).values - residuals.x.min(dim=0).values
-        width = torch.where(width > 0, width, 1.0)
+    def fit(self, residuals: Residuals) -> WeightedHyperparameters:
+        return self
 
-        def unpack(z: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-            """One row of z per output -> scaled bias sd, lengthscales, scaled noise sd."""
-            v = z.reshape(q, -1).exp()
-            noise = v[:, 1 + d] if self.noise_sd is None else self.noise_sd / scales
-            return v[:, 0], v[:, 1:1 + d] * width, noise
+    def range(self, name: str, level: float = 0.9) -> Tensor:
+        """Low, middle and high value of "bias_sd", "noise_sd" or "lengthscales"."""
+        values = torch.stack([getattr(s, name) for s in self.sets])
+        at = torch.tensor([(1 - level) / 2, 0.5, (1 + level) / 2], dtype=torch.double)
+        columns, order = values.flatten(1).sort(dim=0)
+        below = self.shares[order].cumsum(dim=0).mT.contiguous()
+        chosen = torch.searchsorted(below, at.expand(len(below), -1).contiguous())
+        chosen = chosen.clamp_max(len(values) - 1)
+        return columns.gather(0, chosen.mT).unflatten(-1, values.shape[1:])
 
-        def loss(z: np.ndarray) -> tuple[float, np.ndarray]:
-            with torch.enable_grad():
-                z = torch.as_tensor(z, dtype=torch.double).requires_grad_()
-                value = -self._log_marginal(residuals, *unpack(z)).max()
-                value.backward()
-            return value.item(), z.grad.numpy()
+    def __str__(self) -> str:
+        sd, noise, lengths = (self.range(name).movedim(0, -1).tolist()
+                              for name in ("bias_sd", "noise_sd", "lengthscales"))
 
-        rms = residuals.r.square().mean(dim=-1).sqrt().amin(dim=0).clamp(*self.BIAS_SD)
-        fitted_noise = self.noise_sd is None
-        limits = [self.BIAS_SD] + [self.LENGTHSCALE] * d + [self.NOISE_SD] * fitted_noise
-        starts = [np.log([[size] + [length] * d + [noise] * fitted_noise for size in rms.tolist()])
-                  for length in self.START_LENGTHSCALE
-                  for noise in (self.START_NOISE if fitted_noise else (0.0,))]
-        starts = sorted((z.ravel() for z in starts), key=lambda z: loss(z)[0])[:self.COMPLETED]
-        fits = [minimize(loss, z, jac=True, method="L-BFGS-B",
-                         bounds=[tuple(np.log(v)) for v in limits] * q) for z in starts]
-        z = torch.as_tensor(min(fits, key=lambda f: f.fun).x, dtype=torch.double)
-        sd, lengthscales, noise = unpack(z)
-        return FixedHyperparameters(sd * scales, lengthscales, noise * scales)
+        def show(v: list[float]) -> str:
+            return f"{v[1]:.3g} ({v[0]:.3g} to {v[2]:.3g})"
 
-    @staticmethod
-    def _log_marginal(data: Residuals, sd: Tensor, lengthscales: Tensor, noise: Tensor) -> Tensor:
-        """The score of BiasGP, up to a constant, at each candidate t.
-
-        The same formula (see orthogonal_bias.py), with Cholesky factors instead of eigenvectors:
-        their derivative with respect to the hyperparameters is reliable.
-        """
-        R = squared_exponential(data.x, data.x, sd, lengthscales)
-        L = torch.linalg.cholesky(R + noise[:, None, None] ** 2 * torch.eye(len(data.x)).to(R))
-        u = torch.linalg.solve_triangular(L, data.r[..., None], upper=False)
-        value = -0.5 * u.square().sum(dim=(-3, -2, -1)) - L.diagonal(
-            dim1=-2, dim2=-1).log().sum()
-        # the pull: covariance H before the data, V and mean mu after
-        size = (data.g.mT @ R @ data.g).sum(dim=-3).diagonal(dim1=-2, dim2=-1).detach()
-        g = data.g / torch.where(size > 0, size, 1.0).sqrt()[:, None, None]
-        h = R @ g
-        w = torch.linalg.solve_triangular(L, h, upper=False)
-        H = (g.mT @ h).sum(dim=-3) + 1e-10 * torch.eye(g.shape[-1]).to(R)
-        V = H - (w.mT @ w).sum(dim=-3)
-        mu = (w.mT @ u).sum(dim=-3)
-        half = torch.linalg.cholesky(V)
-        pull = torch.linalg.solve_triangular(half, mu, upper=False)
-        log_det = [M.diagonal(dim1=-2, dim2=-1).log().sum(dim=-1)
-                   for M in (torch.linalg.cholesky(H), half)]
-        return value + log_det[0] - log_det[1] - 0.5 * pull.square().sum(dim=(-2, -1))
+        return "\n".join(
+            f"output {j + 1}: bias sd {show(sd[j])}, noise sd {show(noise[j])}, lengthscales "
+            + ", ".join(show(v) for v in lengths[j]) for j in range(len(sd)))

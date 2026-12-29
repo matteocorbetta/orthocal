@@ -10,7 +10,7 @@ from botorch.models.model import Model
 from torch import Tensor
 
 from orthocal.adapters.botorch.gradient import EmulatorGradient
-from orthocal.bias import BiasGP, OrthogonalBias
+from orthocal.bias import AveragedBiasGP, BiasGP, OrthogonalBias
 from orthocal.gradients import FaintDirections
 
 
@@ -73,7 +73,7 @@ class OrthogonalObjective(MCAcquisitionObjective):
     def _with_prior(self, score: Tensor, t: Tensor) -> Tensor:
         return score if self.log_prior is None else score + self.log_prior(t)
 
-    def bias_at(self, t: Tensor) -> BiasGP:
+    def bias_at(self, t: Tensor) -> BiasGP | AveragedBiasGP:
         """The bias GP at t (..., p), with the condition along the directions that matter."""
         return self.bias.given(self.gradient(t) @ self.directions.kept)
 

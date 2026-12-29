@@ -39,13 +39,14 @@ from gpytorch.distributions import MultitaskMultivariateNormal
 from linear_operator import to_linear_operator
 from torch import Tensor
 
+from orthocal.bias.fitted import FittedHyperparameters
 from orthocal.bias.hyperparameters import (
-    FittedHyperparameters,
     FixedHyperparameters,
     Hyperparameters,
-    Residuals,
+    WeightedHyperparameters,
 )
 from orthocal.bias.kernel import squared_exponential
+from orthocal.bias.residuals import Residuals
 
 
 class OrthogonalBias:
@@ -72,8 +73,12 @@ class OrthogonalBias:
         hyperparameters.check(self.q, self.x.shape[1])
         self.hyperparameters = hyperparameters
         self.Q: Tensor | None = None            # no values, no decomposition
+        self.members: list[OrthogonalBias] = []
         if isinstance(hyperparameters, FixedHyperparameters):
             self._decompose()
+        elif isinstance(hyperparameters, WeightedHyperparameters):
+            self.members = [OrthogonalBias(self.x, self.y, one, self.scales)
+                            for one in hyperparameters.sets]
 
     def _decompose(self) -> None:
         """The heavy part, once."""
@@ -117,12 +122,15 @@ class OrthogonalBias:
             return self
         return OrthogonalBias(self.x, self.y, fitted, self.scales)
 
-    def given(self, gradient: Tensor) -> BiasGP:
+    def given(self, gradient: Tensor) -> BiasGP | AveragedBiasGP:
         """The bias GP at the t where the gradient df/dt was taken.
 
         gradient   (..., n, q, p). The leading axes are different t. A last axis of length 0
                    means no condition at all (Kennedy & O'Hagan).
         """
+        if self.members:
+            return AveragedBiasGP([m.given(gradient) for m in self.members],
+                                  self.hyperparameters.log_weights)
         if self.Q is None:
             raise ValueError("the hyperparameters have no values yet: use fitted_to(), or let "
                              "OrthogonalObjective do it")
@@ -220,3 +228,43 @@ class BiasGP:
         # The condition makes this matrix singular at the measured points. A linear operator is only
         # factorised when samples are drawn, and then with a little jitter.
         return MultitaskMultivariateNormal(mean, to_linear_operator(covariance), interleaved=False)
+
+
+class AveragedBiasGP:
+    """Many BiasGP, one for each set of hyperparameters. The same two calls."""
+
+    #: sets with a smaller share than this do not take part in the prediction of the bias
+    SMALLEST_SHARE = 1e-4
+
+    def __init__(self, members: list[BiasGP], log_weights: Tensor):
+        self.members, self.log_weights = members, log_weights
+
+    def _each(self, curves: Tensor) -> Tensor:
+        """The weighted log-probabilities, (..., number of sets)."""
+        return torch.stack([m.log_marginal(curves) for m in self.members], -1) + self.log_weights
+
+    def log_marginal(self, curves: Tensor) -> Tensor:
+        """log p(y | curve), averaged over the hyperparameters. See BiasGP."""
+        return self._each(curves).logsumexp(dim=-1)
+
+    def posterior(self, x_new: Tensor, curve: Tensor) -> MultitaskMultivariateNormal:
+        """The bias at new points. See BiasGP.
+
+        Mean and covariance are those of the average of all the GPs. That average is not exactly
+        Gaussian; the distribution we return is.
+        """
+        share = self._each(curve).softmax(dim=-1)
+        used = [i for i in range(len(self.members))
+                if share[..., i].max() > self.SMALLEST_SHARE]
+        share = share[..., used] / share[..., used].sum(dim=-1, keepdim=True)
+        mean, square = 0.0, 0.0
+        for w, i in zip(share.unbind(-1), used):
+            one = self.members[i].posterior(x_new, curve)
+            m = one.mean.mT.flatten(-2)                                     # output by output
+            mean = mean + w[..., None] * m
+            square = square + w[..., None, None] * (
+                one.lazy_covariance_matrix.to_dense() + m[..., None] * m[..., None, :])
+        covariance = square - mean[..., None] * mean[..., None, :]
+        return MultitaskMultivariateNormal(
+            mean.unflatten(-1, (one.mean.shape[-1], -1)).mT, to_linear_operator(covariance),
+            interleaved=False)

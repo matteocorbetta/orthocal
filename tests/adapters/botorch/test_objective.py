@@ -10,7 +10,12 @@ from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
 from botorch.sampling import SobolQMCNormalSampler
 
-from orthocal import FittedHyperparameters, FixedHyperparameters, OrthogonalBias
+from orthocal import (
+    AveragedHyperparameters,
+    FittedHyperparameters,
+    FixedHyperparameters,
+    OrthogonalBias,
+)
 from orthocal.adapters.botorch import OrthogonalObjective
 
 
@@ -65,6 +70,22 @@ def test_hyperparameters_are_fitted_by_default(problem, runs, emulator):
 
 
 # ---- redundant parameters ---------------------------------------------------------
+def test_averaged_at_the_end(problem, runs, emulator):
+    """The same calls as with one set, and J can be differentiated."""
+    bias = OrthogonalBias(problem.x, problem.y, AveragedHyperparameters(draws=64))
+    objective = OrthogonalObjective(bias, emulator, *runs)
+    assert objective.scores.shape == (20,)
+    t = (problem.THETA + torch.tensor([[0.0], [0.1]])).requires_grad_()
+
+    def score(t):
+        return objective(emulator.posterior(t).mean.flatten(-1), t)
+
+    assert torch.autograd.gradcheck(score, t, eps=1e-5, atol=1e-2, rtol=1e-2)
+    posterior = objective.bias_at(problem.THETA).posterior(
+        torch.tensor([0.25, 0.7]), problem.model(problem.THETA))
+    assert posterior.mean.shape == (2, problem.Q)
+
+
 def test_a_redundant_direction_is_dropped(redundant):
     T, curves = redundant.runs(20)
     objective = OrthogonalObjective(redundant.bias, redundant.emulator(T, curves), T, curves)

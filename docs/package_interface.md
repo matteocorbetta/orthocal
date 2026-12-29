@@ -1,4 +1,4 @@
-# orthocal: proposed interface (steps 1 to 3 are written)
+# orthocal: proposed interface (steps 1 to 4 are written)
 
 **What it does.** orthocal turns model curves into calibration scores that BoTorch can optimise. The score accounts for the
 model bias, with the bias kept orthogonal to the model's gradient. orthocal also predicts the bias at new operating points.
@@ -82,7 +82,7 @@ cannot fill it: it does not know the covariance of the bias.
 
 | part | default | alternatives |
 |---|---|---|
-| `hyperparameters` (bias size, noise, lengthscales) | `FittedHyperparameters` | `FixedHyperparameters`; later `AveragedHyperparameters` |
+| `hyperparameters` (bias size, noise, lengthscales) | `FittedHyperparameters` | `FixedHyperparameters`, `AveragedHyperparameters` |
 | `scales`: size of each output | sd of the measurements over x | your own numbers |
 | `tolerance`: directions of t with a smaller effect are dropped | 0.01 | 0: impose all; infinity: none (Kennedy & O'Hagan) |
 
@@ -102,11 +102,28 @@ accepts any of these:
 closest to the measurements, and looks for the hyperparameters and the run that make the measurements most plausible. It does
 this again each turn. If you know the measurement noise, pass it: `FittedHyperparameters(noise_sd=...)`.
 
-One fitted set finds practically the same best t as averaging, and it is fast. But with few measurements and unknown noise it
-can be far too sure of t (`examples/studies/bias_hyperparameter_estimation`, section 5). So the plan is to fit during the
-search and to average at the end.
+**Fit during the search, average at the end.** One fitted set finds practically the same best t as averaging, and it is
+fast. But with few measurements and unknown noise it is far too sure of t. So, after the last run:
 
-With `AveragedHyperparameters`, a `BiasGP` is a weighted set of GPs. The calls stay the same.
+```python
+bias = OrthogonalBias(x, y, AveragedHyperparameters())
+final = OrthogonalObjective(bias, emulator, T, curves)      # the same calls as before
+print(final.bias.hyperparameters)                           # each value with its 90% range
+```
+
+`bias_at(t)` then gives an `AveragedBiasGP`: a weighted set of `BiasGP`, with the same two calls. The weights depend on t.
+
+How often does a 90% range hold the true t? It should be 90%. (200 data sets per row, 1 output, 2 parameters, exact
+curves and gradient)
+
+| measurements | noise | fitted | averaged |
+|---|---|---|---|
+| 9 | unknown | 14% | 93% |
+| 17, bias that changes quickly with x | unknown | 37% | 94% |
+| 9 | known | 91% | 91% |
+| 17, bias that changes quickly with x | known | 90% | 90% |
+
+If you know the noise, give it. That repairs the fitted version too.
 
 ## Option: GP on the score
 
@@ -161,6 +178,28 @@ An earlier test on another toy agreed: about 20 runs against more than 60. But f
 knowing the posterior of t. In that test, with a redundant parameter and 60 runs, 29% of the posterior was in the wrong
 place with the curves, against 6% with the score. An acquisition that targets the posterior did better than EI.
 
+## Which emulator?
+
+`SingleTaskGP` is the default choice, and it is good for the search. It treats the outputs at different x as independent.
+Real curves are smooth in x, so a curve drawn from this GP is too rough, and the bias GP takes the roughness for misfit.
+The J of the drawn curves is then systematically off.
+
+The alternative describes each output by a few basis curves and emulates their weights. Its drawn curves are smooth.
+
+| | `SingleTaskGP` | a basis for each output | one basis for all outputs |
+|---|---|---|---|
+| 90% range of the sampled J holds the true J | 24 to 52% | 68 to 95% | 64 to 89% |
+| search, 4 parameters | good | the same | slower |
+| search, 8 parameters | no clear winner | no clear winner | no clear winner |
+| one suggestion, 12 inputs, outputs and parameters | 13 s | 16 s | 4 s |
+
+- **To find the best t:** use `SingleTaskGP`.
+- **To judge how uncertain J is because the emulator is imperfect:** use a basis for each output. Written as a BoTorch
+  `Model`, it goes into `OrthogonalObjective` without changes. orthocal does not contain one, because emulators are not its
+  job.
+
+These numbers are with known hyperparameters, on artificial problems.
+
 ## Checked so far
 
 All with throwaway prototypes, and with known hyperparameters unless noted.
@@ -171,6 +210,16 @@ normalises its inputs, and with a separate GP per output. J agrees with the nump
 **Fitted hyperparameters.** The search on the 6 plants of the table above, now with all 12 hyperparameters unknown, ended
 within 0.1 of the best possible J too. The fitted noise was 0.7 to 1.1 times the true one, except once: 0.1 times, which is
 the danger described above. A fit takes 0.4 s with 40 points, 12 inputs, 12 outputs and 12 parameters.
+
+**Averaged hyperparameters.** With 33 points, about 1% or less of the posterior is in the wrong place, compared with a very fine
+grid. With 9 or 17 points it is usually 1 to 7%, and up to 15%. On the heat exchanger with 8 or 16 points it is typically 1
+to 17%, once 38%, and there the reference itself is uncertain by 4 to 20%. A fitted set gives 6 to 79% on the same cases.
+Preparing takes less than a second with 2 outputs.
+
+**The limit of averaging: size.** With 12 inputs, 12 outputs and 12 parameters there are 168 hyperparameters, and averaging
+is not reliable yet. Two seeds agree on the overall shape of J (correlation 0.95), but near the best t they differ by about
+1.8 units, and by 1.4 with four times the draws. Preparing takes 25 to 45 s. If your problem is this large, compare two
+seeds, and give the noise if you know it.
 
 **Faint directions** (20 plants per row, 4 parameters, half of the runs near the best t, unknown hyperparameters).
 Median share of the posterior in the wrong place:
@@ -195,9 +244,8 @@ Most of the time goes into BoTorch's emulator and its gradient, not into the bia
 
 **Not checked yet**
 
-- `AveragedHyperparameters` inside a search: with the present numpy code about 0.2 s per t for 64 curves, so possibly minutes per
-  suggestion. The derivative of J is not checked either.
-- The quality of the result with 12 parameters. Only the time was measured.
+- The quality of the search with 12 parameters. Only the time was measured.
+- Averaging with known noise on the 12-parameter problem, and averaging during a search (it is slow, and not needed).
 - The error of the emulator in the posterior of t. Each sampled curve is scored with the gradient of the emulator's mean.
 - Finding the faint directions during a real search with unknown hyperparameters.
 
@@ -206,9 +254,12 @@ Most of the time goes into BoTorch's emulator and its gradient, not into the bia
 ```
 src/orthocal/
     bias/
-        orthogonal_bias.py    OrthogonalBias, BiasGP
+        orthogonal_bias.py    OrthogonalBias, BiasGP, AveragedBiasGP
         kernel.py             internal: similarity of the bias at two points
-        hyperparameters.py    FixedHyperparameters, FittedHyperparameters, AveragedHyperparameters
+        hyperparameters.py    FixedHyperparameters
+        fitted.py             FittedHyperparameters
+        averaged.py           AveragedHyperparameters
+        residuals.py          internal: how plausible some hyperparameters are
     gradients/
         directions.py         internal: faint directions
     adapters/
@@ -237,7 +288,7 @@ Each step is checked with pytest against the numpy code in `examples/studies/`.
 1. Done: `OrthogonalBias` and `BiasGP` with `FixedHyperparameters`.
 2. Done: `OrthogonalObjective` with the gradient and the directions. Example: `examples/quickstart/`.
 3. Done: `FittedHyperparameters`. Example: `examples/unknown_bias/`.
-4. `AveragedHyperparameters`: its cost and its derivative, and the plan "fit during the search, average at the end".
+4. Done: `AveragedHyperparameters`, to be used at the end. It has no example yet.
 5. The two routes compared on a toy with 12 parameters.
 
 ## Not in the first version
