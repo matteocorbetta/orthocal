@@ -39,7 +39,13 @@ from gpytorch.distributions import MultitaskMultivariateNormal
 from linear_operator import to_linear_operator
 from torch import Tensor
 
-from orthocal.bias.hyperparameters import FixedHyperparameters
+from orthocal.bias.hyperparameters import (
+    FittedHyperparameters,
+    FixedHyperparameters,
+    Hyperparameters,
+    Residuals,
+)
+from orthocal.bias.kernel import squared_exponential
 
 
 class OrthogonalBias:
@@ -47,13 +53,14 @@ class OrthogonalBias:
 
     x                 operating points, (n, d)
     y                 measurements, (n, q): every output at every point
-    hyperparameters   size, lengthscales and noise of each output
+    hyperparameters   size, lengthscales and noise of the bias of each output. Default: fitted.
     scales            size of each output, (q,): how the outputs are weighted against each other
                       in the condition. Default: the sd of the measurements over x.
     """
 
-    def __init__(self, x: Tensor, y: Tensor, hyperparameters: FixedHyperparameters,
+    def __init__(self, x: Tensor, y: Tensor, hyperparameters: Hyperparameters | None = None,
                  scales: Tensor | None = None):
+        hyperparameters = hyperparameters or FittedHyperparameters()
         x, y = (torch.as_tensor(v, dtype=torch.double) for v in (x, y))
         self.x = x[:, None] if x.ndim == 1 else x
         self.y = y[:, None] if y.ndim == 1 else y
@@ -64,11 +71,16 @@ class OrthogonalBias:
         self.scales = self._check_scales(scales)
         hyperparameters.check(self.q, self.x.shape[1])
         self.hyperparameters = hyperparameters
+        self.Q: Tensor | None = None            # no values, no decomposition
+        if isinstance(hyperparameters, FixedHyperparameters):
+            self._decompose()
 
+    def _decompose(self) -> None:
+        """The heavy part, once."""
         #: prior covariance of the scaled bias, R = Q diag(d) Q^T, and noise: one per output
         d, self.Q = torch.linalg.eigh(self.prior_covariance(self.x, self.x))
         self.d = d.clamp_min(0)
-        self.v = (hyperparameters.noise_sd / self.scales)[:, None] ** 2
+        self.v = (self.hyperparameters.noise_sd / self.scales)[:, None] ** 2
         #: the part of log p(y) that depends neither on t nor on the curve, in the units of y
         self.log_constant = (-0.5 * (self.d + self.v).log().sum() - self.n * self.scales.log().sum()
                              - 0.5 * self.n * self.q * math.log(2 * math.pi))
@@ -87,11 +99,23 @@ class OrthogonalBias:
         return scales
 
     def prior_covariance(self, x1: Tensor, x2: Tensor) -> Tensor:
-        """Of the scaled bias, before the condition: squared exponential, (q, len(x1), len(x2))."""
+        """Of the scaled bias, before the condition: (q, len(x1), len(x2))."""
         psi = self.hyperparameters
-        length = psi.lengthscales[:, None, :]
-        distance = torch.cdist(x1 / length, x2 / length)
-        return (psi.bias_sd / self.scales)[:, None, None] ** 2 * torch.exp(-0.5 * distance**2)
+        return squared_exponential(x1, x2, psi.bias_sd / self.scales, psi.lengthscales)
+
+    def fitted_to(self, curves: Tensor, gradients: Tensor) -> OrthogonalBias:
+        """The same experiment, with hyperparameters that suit these runs.
+
+        curves      a few good runs, (runs, n q)
+        gradients   df/dt there, (runs, n, q, p)
+        With FixedHyperparameters nothing changes.
+        """
+        r = (self.y - curves.unflatten(-1, (self.n, self.q))) / self.scales
+        g = (gradients / self.scales[:, None]).movedim(-2, -3)
+        fitted = self.hyperparameters.fit(Residuals(self.x, r.mT, g, self.scales))
+        if fitted is self.hyperparameters:
+            return self
+        return OrthogonalBias(self.x, self.y, fitted, self.scales)
 
     def given(self, gradient: Tensor) -> BiasGP:
         """The bias GP at the t where the gradient df/dt was taken.
@@ -99,14 +123,19 @@ class OrthogonalBias:
         gradient   (..., n, q, p). The leading axes are different t. A last axis of length 0
                    means no condition at all (Kennedy & O'Hagan).
         """
+        if self.Q is None:
+            raise ValueError("the hyperparameters have no values yet: use fitted_to(), or let "
+                             "OrthogonalObjective do it")
         return BiasGP(self, gradient)
 
 
 class BiasGP:
     """The bias at one t, or at several t at once. Created by OrthogonalBias.given()."""
 
-    #: gradients whose curves are closer to being dependent than this cannot be told apart
-    SMALLEST_PIVOT = 1e-12
+    #: The pull is not required to be exactly 0, but 0 up to an error with this sd, when its own
+    #: is 1. Nobody can see the difference, except along a direction of t that moves no output:
+    #: there "0 = 0" says nothing, and with this error it also does nothing.
+    TINY = 1e-8
 
     def __init__(self, bias: OrthogonalBias, gradient: Tensor):
         gradient = torch.as_tensor(gradient, dtype=torch.double)
@@ -117,22 +146,22 @@ class BiasGP:
         # g, one matrix (n, p) per output, in the coordinates of the eigenvectors
         g = bias.Q.mT @ (gradient / bias.scales[:, None]).movedim(-2, -3)
         # The condition a = 0 does not depend on the units of t, so give every pull size 1.
-        size = (bias.d[..., None] * g**2).sum(dim=(-3, -2), keepdim=True).sqrt()
-        self._g = g / torch.where(size > 0, size, 1.0)
+        size2 = (bias.d[..., None] * g**2).sum(dim=(-3, -2), keepdim=True)
+        self._g = g / torch.where(size2 > 0, size2, 1.0).sqrt()
         self._shrink = bias.d / (bias.d + bias.v)
-        self._L_prior = self._cholesky(self._g.mT @ (bias.d[..., None] * self._g))
-        self._L_data = self._cholesky(self._g.mT @ ((self._shrink * bias.v)[..., None] * self._g))
+        self._L_prior = self._factor(bias.d)
+        self._L_data = self._factor(self._shrink * bias.v)
 
-    def _cholesky(self, per_output: Tensor) -> Tensor:
-        """Of the covariance of the pull: the sum over the outputs."""
-        covariance = per_output.sum(dim=-3)
-        L, info = torch.linalg.cholesky_ex(covariance)
-        pivots = L.diagonal(dim1=-2, dim2=-1) ** 2
-        too_small = pivots <= self.SMALLEST_PIVOT * covariance.diagonal(dim1=-2, dim2=-1)
-        if (info > 0).any() or too_small.any():
-            raise ValueError("the conditions are not independent: some direction of t moves no "
-                             "output. Leave that direction out of the gradient")
-        return L
+    def _factor(self, variance: Tensor) -> Tensor:
+        """L, with L L^T = the covariance of the pull, sum g^2 variance.
+
+        The sum is B^T B with B = g sd, and the QR decomposition of B gives L directly. Forming
+        the sum first would lose half of the digits, which matters if parameters are alike.
+        """
+        B = (variance.sqrt()[..., None] * self._g).flatten(-3, -2)
+        p = B.shape[-1]
+        tiny = (self.TINY * torch.eye(p, dtype=B.dtype)).expand(*B.shape[:-2], p, p)
+        return torch.linalg.qr(torch.cat([B, tiny], dim=-2)).R.mT
 
     def _residual(self, curves: Tensor) -> Tensor:
         """Scaled y - curves, in the coordinates of the eigenvectors, (..., q, n)."""
@@ -162,7 +191,7 @@ class BiasGP:
 
     @staticmethod
     def _half_log_det(L: Tensor) -> Tensor:
-        return L.diagonal(dim1=-2, dim2=-1).log().sum(dim=-1)
+        return L.diagonal(dim1=-2, dim2=-1).abs().log().sum(dim=-1)
 
     def posterior(self, x_new: Tensor, curve: Tensor) -> MultitaskMultivariateNormal:
         """The bias at new points, in the units of the outputs, if this curve is the model.

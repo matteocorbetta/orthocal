@@ -1,4 +1,4 @@
-# orthocal: proposed interface (fourth draft, no code yet)
+# orthocal: proposed interface (steps 1 to 3 are written)
 
 **What it does.** orthocal turns model curves into calibration scores that BoTorch can optimise. The score accounts for the
 model bias, with the bias kept orthogonal to the model's gradient. orthocal also predicts the bias at new operating points.
@@ -14,7 +14,7 @@ You write two orthocal lines. Everything else is ordinary BoTorch.
 bias = OrthogonalBias(x, y)                                         # orthocal, once
 
 while budget_left:
-    emulator = SingleTaskGP(T, curves, tiny_noise)                  # BoTorch, then fit as usual
+    emulator = SingleTaskGP(T, curves, tiny_noise, input_transform=Normalize(p))    # BoTorch, then fit
     objective = OrthogonalObjective(bias, emulator, T, curves)      # orthocal, once per turn
     acquisition = qLogExpectedImprovement(
         emulator, best_f=objective.scores.max(), objective=objective)
@@ -37,7 +37,7 @@ objective.bias_at(t).posterior(x_new, curve)             # the bias at new x, fo
 **`OrthogonalBias(x, y, hyperparameters=..., scales=...)`**: the experiment and what you believe about the bias. It does not
 depend on t, so you create it once.
 
-**`OrthogonalObjective(bias, gradient, T, curves, log_prior=None)`**: a BoTorch objective (`MCAcquisitionObjective`). It
+**`OrthogonalObjective(bias, gradient, T, curves, log_prior=None, tolerance=0.01)`**: a BoTorch objective (`MCAcquisitionObjective`). It
 plugs into the `objective=` argument that BoTorch's Monte Carlo acquisitions already have.
 
 | member | what it is |
@@ -47,7 +47,9 @@ plugs into the `objective=` argument that BoTorch's Monte Carlo acquisitions alr
 | `directions` | which directions of t are imposed, and which were left out as faint |
 | `bias_at(t)` | the `BiasGP` at that t |
 
-- `gradient` is the emulator, or your own function from t to an (n, q, p) array, for example an adjoint.
+- `gradient` is the emulator, or your own function from t (..., p) to df/dt (..., n, q, p), for example an adjoint. When
+  BoTorch's GP models the curves, the search calls it at every t it visits and differentiates it, so it must be fast and
+  written in torch. When the GP models the score, only a few calls are needed, at your runs.
 - `log_prior` is your prior on t. Without it, all t inside the bounds count the same.
 - Create a new one each turn, because the gradient has improved. It carries nothing over from the last turn.
 
@@ -80,9 +82,9 @@ cannot fill it: it does not know the covariance of the bias.
 
 | part | default | alternatives |
 |---|---|---|
-| `hyperparameters` (bias size, noise, lengthscales) | `AveragedHyperparameters` | `FittedHyperparameters`, `FixedHyperparameters` |
+| `hyperparameters` (bias size, noise, lengthscales) | `FittedHyperparameters` | `FixedHyperparameters`; later `AveragedHyperparameters` |
 | `scales`: size of each output | sd of the measurements over x | your own numbers |
-| directions of t | drop the faint ones, impose the rest | impose all; none (Kennedy & O'Hagan) |
+| `tolerance`: directions of t with a smaller effect are dropped | 0.01 | 0: impose all; infinity: none (Kennedy & O'Hagan) |
 
 **Faint directions.** A direction is dropped if moving along it hardly changes any output, judged by the estimated gradient
 near the best runs. This needs no extra model runs. The choice is fixed while BoTorch searches, otherwise J would jump.
@@ -96,9 +98,13 @@ accepts any of these:
 | `FittedHyperparameters` | one best set, fitted to the data | during the search, or if the noise is known |
 | `AveragedHyperparameters` | many sets, weighted by how well they explain the data | for the posterior of t |
 
+**How the fit works.** The bias is what the solver leaves unexplained at a good t. So `OrthogonalObjective` takes the 8 runs
+closest to the measurements, and looks for the hyperparameters and the run that make the measurements most plausible. It does
+this again each turn. If you know the measurement noise, pass it: `FittedHyperparameters(noise_sd=...)`.
+
 One fitted set finds practically the same best t as averaging, and it is fast. But with few measurements and unknown noise it
-can be far too sure of t (`examples/bias_hyperparameter_estimation`, section 5). So the plan is to fit during the search and
-to average at the end. This combination has not been tested in a BO loop yet.
+can be far too sure of t (`examples/studies/bias_hyperparameter_estimation`, section 5). So the plan is to fit during the
+search and to average at the end.
 
 With `AveragedHyperparameters`, a `BiasGP` is a weighted set of GPs. The calls stay the same.
 
@@ -115,7 +121,7 @@ changes:
 
 - **Use `objective.scores` of the current turn**, never saved ones: old values change when the gradient improves.
 - **Compress J.** Far from the best t, J is lower by thousands, and the GP would miss the few units that matter near the
-  top. `examples/gradient_study/botorch_advisor.py` has a compression. It is not part of orthocal.
+  top. `examples/studies/gradient_study/botorch_advisor.py` has a compression. It is not part of orthocal.
 - **The emulator of the curves is still needed** for df/dt, unless you have your own gradient.
 
 ## Curves or score?
@@ -148,7 +154,8 @@ best run is below the best possible J, in 6 plants (3 of them with a redundant p
 
 | runs | GP on the curves | GP on the score |
 |---|---|---|
-| 24 | 0.02 to 2.4 | 46 to 4800 |
+| 16 | 0.0 to 0.2 | 80 to 540 |
+| 24 | 0.0 to 0.1 | 27 to 130 |
 
 An earlier test on another toy agreed: about 20 runs against more than 60. But finding the best t is not the same as
 knowing the posterior of t. In that test, with a redundant parameter and 60 runs, 29% of the posterior was in the wrong
@@ -159,7 +166,11 @@ place with the curves, against 6% with the score. An acquisition that targets th
 All with throwaway prototypes, and with known hyperparameters unless noted.
 
 **It plugs in.** `objective=` worked unchanged with qLogEI, qLogNEI and qUCB, with batches of 3, with an emulator that
-normalises its inputs, and with a separate GP per output. J agrees with the numpy code in `examples/`.
+normalises its inputs, and with a separate GP per output. J agrees with the numpy code in `examples/studies/`.
+
+**Fitted hyperparameters.** The search on the 6 plants of the table above, now with all 12 hyperparameters unknown, ended
+within 0.1 of the best possible J too. The fitted noise was 0.7 to 1.1 times the true one, except once: 0.1 times, which is
+the danger described above. A fit takes 0.4 s with 40 points, 12 inputs, 12 outputs and 12 parameters.
 
 **Faint directions** (20 plants per row, 4 parameters, half of the runs near the best t, unknown hyperparameters).
 Median share of the posterior in the wrong place:
@@ -196,6 +207,7 @@ Most of the time goes into BoTorch's emulator and its gradient, not into the bia
 src/orthocal/
     bias/
         orthogonal_bias.py    OrthogonalBias, BiasGP
+        kernel.py             internal: similarity of the bias at two points
         hyperparameters.py    FixedHyperparameters, FittedHyperparameters, AveragedHyperparameters
     gradients/
         directions.py         internal: faint directions
@@ -220,11 +232,11 @@ needs if it accepts one number per run.
 
 ## Order of work
 
-Each step is checked with pytest against the numpy code in `examples/`.
+Each step is checked with pytest against the numpy code in `examples/studies/`.
 
-1. `OrthogonalBias` and `BiasGP` with `FixedHyperparameters`.
-2. `OrthogonalObjective` with the gradient and the directions, and a complete BoTorch example for each route.
-3. `FittedHyperparameters`.
+1. Done: `OrthogonalBias` and `BiasGP` with `FixedHyperparameters`.
+2. Done: `OrthogonalObjective` with the gradient and the directions. Example: `examples/quickstart/`.
+3. Done: `FittedHyperparameters`. Example: `examples/unknown_bias/`.
 4. `AveragedHyperparameters`: its cost and its derivative, and the plan "fit during the search, average at the end".
 5. The two routes compared on a toy with 12 parameters.
 

@@ -79,7 +79,7 @@ def test_posterior_agrees_with_numpy(case):
 
 
 def test_agrees_with_numpy_on_the_heat_exchanger():
-    """4 inputs, 4 parameters, 40 points: the toy of examples/multi_input_model."""
+    """4 inputs, 4 parameters, 40 points: the toy of examples/studies/multi_input_model."""
     toy_module = pytest.importorskip("heat_exchanger_toy")
     from multi_output_core import MultiOutputLikelihood
 
@@ -88,11 +88,11 @@ def test_agrees_with_numpy_on_the_heat_exchanger():
     s = np.asarray(toy.scales.s)
     sds, lengthscales = zip(*toy.BIAS)
     bias = OrthogonalBias(toy.X, Y[0], FixedHyperparameters(
-        np.asarray(sds) * s, np.asarray(lengthscales), toy.noise), s)
+        np.asarray(sds) * s, np.asarray(lengthscales), np.asarray(toy.noise) * s), s)
     kernels = [KernelPerInput(sd, l) for sd, l in toy.BIAS]
     reference = MultiOutputLikelihood(
         toy.model, toy.X, toy.scales, StackedBiasPrior(kernels, SummedConstraint(), toy.measure),
-        toy.noise)
+        np.asarray(toy.noise) * s)
     T = np.random.default_rng(0).uniform(-1, 1, (6, 4))
     curves = np.stack([toy.model.f(toy.X, t).reshape(-1) for t in T])
     gradient = np.stack([toy.model.gradient(toy.X, t) for t in T])
@@ -153,6 +153,21 @@ def test_units_of_an_output_only_shift_the_score(case):
     torch.testing.assert_close(J_unit, J - N * np.log(1000.0), atol=1e-4, rtol=0)
 
 
+@pytest.mark.parametrize("factor", [2.0, 0.0])
+def test_a_redundant_parameter_changes_nothing(case, factor):
+    """With the exact gradient: a second parameter that repeats the first, or does nothing."""
+    g, curves = case.gradient[..., :1], case.curves.flatten(1)
+    both = torch.cat([g, factor * g], dim=-1)
+    torch.testing.assert_close(case.bias.given(both).log_marginal(curves),
+                               case.bias.given(g).log_marginal(curves), atol=1e-6, rtol=0)
+
+
+def test_derivative_where_a_parameter_does_nothing(case):
+    g = torch.cat([case.gradient[0, ..., :1], torch.zeros(N, Q, 1)], dim=-1).requires_grad_()
+    case.bias.given(g).log_marginal(case.curves[0].flatten()).backward()
+    assert g.grad.isfinite().all()
+
+
 # ---- what BoTorch needs -----------------------------------------------------------
 def test_many_curves_at_many_t(case):
     """(samples, t, n q) with (t, n, q, p), as in a Monte Carlo acquisition."""
@@ -179,14 +194,6 @@ def test_derivatives(case):
 
 
 # ---- mistakes ---------------------------------------------------------------------
-def test_redundant_parameters_are_reported(case):
-    g = case.gradient[0, ..., :1]
-    with pytest.raises(ValueError, match="moves no output"):
-        case.bias.given(torch.cat([g, 2 * g], dim=-1))
-    with pytest.raises(ValueError, match="moves no output"):
-        case.bias.given(torch.cat([g, 0 * g], dim=-1))
-
-
 def test_wrong_shapes_are_reported(case):
     gp = case.bias.given(case.gradient[0])
     with pytest.raises(ValueError, match="flatten"):

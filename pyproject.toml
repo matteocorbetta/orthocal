@@ -30,9 +30,9 @@ addopts = ["--import-mode=importlib"]
 # The examples are scripts, not a package. This lets their own tests run with pytest, and lets the
 # tests of the package compare with their numpy code.
 pythonpath = [
-    "examples/unified_formulation",
-    "examples/gradient_study",
-    "examples/bias_hyperparameter_estimation",
-    "examples/multioutput_objective",
-    "examples/multi_input_model",
+    "examples/studies/unified_formulation",
+    "examples/studies/gradient_study",
+    "examples/studies/bias_hyperparameter_estimation",
+    "examples/studies/multioutput_objective",
+    "examples/studies/multi_input_model",
 ]
