@@ -9,8 +9,30 @@ dependencies = [
 ]
 
 [dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
 examples = [
     "matplotlib>=3.11.2",
     "numpy>=2.5.5",
     "scipy>=1.18.1",
+]
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Test files may share a name (one test_objective.py per adapter), and the folder
+# tests/adapters/botorch must not hide the real botorch.
+addopts = ["--import-mode=importlib"]
+# The examples are scripts, not a package. This lets their own tests run with pytest, and lets the
+# tests of the package compare with their numpy code.
+pythonpath = [
+    "examples/unified_formulation",
+    "examples/gradient_study",
+    "examples/bias_hyperparameter_estimation",
+    "examples/multioutput_objective",
+    "examples/multi_input_model",
 ]
