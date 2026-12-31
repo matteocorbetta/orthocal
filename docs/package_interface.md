@@ -261,17 +261,20 @@ src/orthocal/
         averaged.py           AveragedHyperparameters
         residuals.py          internal: how plausible some hyperparameters are
     gradients/
+        curves.py             CurveGradient: df/dt from any emulator written in torch
         directions.py         internal: faint directions
+    objective.py              ObjectiveFunction: J, the directions and the fit of the hyperparameters
     adapters/
         botorch/
-            objective.py      OrthogonalObjective
-            gradient.py       internal: df/dt from a BoTorch emulator
+            objective.py      OrthogonalObjective: ObjectiveFunction in BoTorch's form
 tests/                        same folders, one test file per module, run with pytest
 ```
 
-- `bias/` and `gradients/` know no BO package. Everything that imports BoTorch is in `adapters/botorch/`.
-- Adapters import from `bias/` and `gradients/`, never the other way round.
-- Another BO package is another folder in `adapters/`, with its own `objective.py`.
+- `bias/`, `gradients/` and `objective.py` know no BO package. Everything that imports BoTorch is in `adapters/botorch/`.
+- Adapters import from the core, never the other way round.
+- An adapter only translates. Another BO package is another folder in `adapters/`, with its own `objective.py`, which turns
+  the package's emulator into a function from t to the mean curve (for `CurveGradient`), and `ObjectiveFunction` into what
+  the package maximises. The core is written in torch, so this is easy for packages that use torch.
 
 ```python
 from orthocal import OrthogonalBias

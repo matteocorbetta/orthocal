@@ -1,23 +1,22 @@
-"""df/dt from a BoTorch emulator of the curves."""
+"""df/dt from any emulator of the curves."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import torch
-from botorch.models.model import Model
 from torch import Tensor
 
 
-class EmulatorGradient:
+class CurveGradient:
     """The derivative of the emulator's mean. No model run is needed.
 
-    emulator   any BoTorch model from t to the n q numbers of a curve
+    mean   function from t (N, p) to the mean curves (N, n q), written in torch
+    n, q   number of operating points and of outputs
     """
 
-    def __init__(self, emulator: Model, n: int, q: int):
-        if emulator.num_outputs != n * q:
-            raise ValueError(f"the emulator has {emulator.num_outputs} outputs, expected n q = "
-                             f"{n} x {q}: one for each number of a flattened curve")
-        self.emulator, self.n, self.q = emulator, n, q
+    def __init__(self, mean: Callable[[Tensor], Tensor], n: int, q: int):
+        self.mean, self.n, self.q = mean, n, q
 
     def __call__(self, t: Tensor) -> Tensor:
         """t (..., p) -> df/dt (..., n, q, p). Can itself be differentiated, if t asks for it.
@@ -30,7 +29,11 @@ class EmulatorGradient:
         p = t.shape[-1]
         with torch.enable_grad():
             flat = t.reshape(-1, p) if keep else t.detach().reshape(-1, p).requires_grad_()
-            mean = self.emulator.posterior(flat[:, None, :]).mean[:, 0, :]
+            mean = self.mean(flat)
+            if mean.shape != (len(flat), self.n * self.q):
+                raise ValueError(f"the emulator gives curves of shape {tuple(mean.shape)}, expected "
+                                 f"(N, n q) = ({len(flat)}, {self.n} x {self.q}): one number for "
+                                 "each output at each point")
             v = torch.ones_like(mean, requires_grad=True)
             product, = torch.autograd.grad(mean, flat, v, create_graph=True)
             each = torch.eye(p, dtype=t.dtype)[:, None, :].expand(p, *product.shape)

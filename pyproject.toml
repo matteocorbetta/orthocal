@@ -19,7 +19,7 @@ examples = [
 ]
 
 [build-system]
-requires = ["uv_build"]
+requires = ["uv_build>=0.9.26,<0.10"]
 build-backend = "uv_build"
 
 [tool.pytest.ini_options]

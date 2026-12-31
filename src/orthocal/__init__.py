@@ -7,6 +7,8 @@ from orthocal.bias import (
     FixedHyperparameters,
     OrthogonalBias,
 )
+from orthocal.gradients import CurveGradient
+from orthocal.objective import ObjectiveFunction
 
-__all__ = ["AveragedHyperparameters", "BiasGP", "FittedHyperparameters", "FixedHyperparameters",
-           "OrthogonalBias"]
+__all__ = ["AveragedHyperparameters", "BiasGP", "CurveGradient", "FittedHyperparameters",
+           "FixedHyperparameters", "ObjectiveFunction", "OrthogonalBias"]
