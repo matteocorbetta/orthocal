@@ -79,6 +79,19 @@ def test_averaged_at_the_end(problem, runs, gradient):
     assert posterior.mean.shape == (2, problem.Q)
 
 
+def test_single_precision(problem, runs):
+    """orthocal computes in double precision, whatever it is given."""
+    (T, curves), x = runs, problem.x[:, 0]
+    double = ObjectiveFunction(problem.bias, problem.gradient, T, curves)
+    single = ObjectiveFunction(problem.bias, lambda t: problem.gradient(t.double()).float(),
+                               T.float(), curves.float())
+    assert single.scores.dtype == torch.double
+    torch.testing.assert_close(single.scores, double.scores, rtol=1e-3, atol=1e-2)
+    found, expected = (J.bias_at(T[0].to(kind)).posterior(x.to(kind), curves[0].to(kind)).mean
+                       for J, kind in ((single, torch.float), (double, torch.double)))
+    torch.testing.assert_close(found, expected, rtol=1e-3, atol=1e-3)
+
+
 def test_mistakes_are_reported(problem, runs, gradient):
     T, curves = runs
     with pytest.raises(ValueError, match="expected T"):

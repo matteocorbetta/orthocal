@@ -44,9 +44,9 @@ class ObjectiveFunction:
         with torch.no_grad():
             # Chosen once, near the best runs, and then the same at every t: otherwise J would jump.
             best = self._closest_runs(bias, curves)
-            slopes = self.gradient(T[best])
+            slopes = self._slopes(T[best])
             self.directions = FaintDirections(tolerance).examine(
-                slopes / bias.scales[:, None], self._width(T))
+                slopes / bias.scales[:, None], self._width(T).double())
             self.bias = bias.fitted_to(curves[best], slopes @ self.directions.kept)
             self.scores = self(curves, T)
 
@@ -64,9 +64,13 @@ class ObjectiveFunction:
                              "it out of T")
         return width
 
+    def _slopes(self, t: Tensor) -> Tensor:
+        """df/dt at t (..., p). The emulator may be in single precision, orthocal never is."""
+        return self.gradient(t).double()
+
     def bias_at(self, t: Tensor) -> BiasGP | AveragedBiasGP:
         """The bias GP at t (..., p), orthogonal to the model along the directions that matter."""
-        return self.bias.given(self.gradient(t) @ self.directions.kept)
+        return self.bias.given(self._slopes(t) @ self.directions.kept)
 
     def __call__(self, curves: Tensor, t: Tensor) -> Tensor:
         """J of the curves (..., n q) at the parameters t (..., p).

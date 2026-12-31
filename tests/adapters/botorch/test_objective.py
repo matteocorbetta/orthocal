@@ -10,7 +10,7 @@ from botorch.models import ModelListGP, SingleTaskGP
 from botorch.optim import optimize_acqf
 from botorch.sampling import SobolQMCNormalSampler
 
-from orthocal import ObjectiveFunction
+from orthocal import ObjectiveFunction, OrthogonalBias
 from orthocal.adapters.botorch import OrthogonalObjective
 
 
@@ -137,6 +137,20 @@ def test_a_short_search(problem, emulate, route):
         T, curves = torch.cat([T, t]), torch.cat([curves, problem.model(t)])
     after = exact(curves, T).max()
     assert highest - after < (3.0 if route == "curves" else 0.5 * (highest - before))
+
+
+def test_single_precision(problem, runs):
+    """Runs and emulator in float32, torch's default: one full turn of the search."""
+    T, curves = (v.float() for v in runs)
+    emulator = SingleTaskGP(T, curves)
+    objective = OrthogonalObjective(OrthogonalBias(problem.x.float(), problem.y.float()),
+                                    emulator, T, curves)
+    acquisition = qLogExpectedImprovement(emulator, best_f=objective.scores.max(),
+                                          sampler=sampler(), objective=objective)
+    t, value = optimize_acqf(acquisition, problem.BOUNDS.float(), q=1, num_restarts=2,
+                             raw_samples=16)
+    assert t.dtype == torch.float
+    assert t.isfinite().all() and value.isfinite()
 
 
 # ---- mistakes ---------------------------------------------------------------------
