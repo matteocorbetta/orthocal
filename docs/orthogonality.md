@@ -1,7 +1,5 @@
 # Orthogonality
 
-<!-- Scaffold: the text in italics says what each section will contain. Same notation as the quickstart. -->
-
 ## 1. The problem
 
 We have measurements $\boldsymbol{y}$ at some points $x$, and a model $\boldsymbol{f}$ with unknown parameters
@@ -399,4 +397,11 @@ kept, this is the full orthogonality condition of section 2.
 
 ## Read more
 
-_Links to the full derivations in `examples/studies/`._
+- M. Plumlee (2017). *Bayesian calibration of inexact computer models.* Journal of the American Statistical Association, 112(519),
+  1274–1285. The approach used by `orthocal`.
+- M. C. Kennedy and A. O'Hagan (2001). *Bayesian calibration of computer models.* Journal of the Royal Statistical Society: Series B,
+  63(3), 425–464. Calibration with a bias without orthogonality.
+- [Where the orthogonality condition comes from](../examples/studies/unified_formulation/orthogonality_condition.md): a derivation in plain
+  language.
+- [Orthogonal calibration as GP regression](../examples/studies/unified_formulation/orthogonal_gp_regression.md): the full derivation, in
+  the language of GP regression.

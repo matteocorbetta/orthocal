@@ -8,5 +8,6 @@ gradient of the model, so that the parameters of the model stay well determined.
 | [Orthogonality](orthogonality.md) | What is the orthogonality condition, why is it needed, and what does it change? |
 | [Usage](usage.md) | How do I use it with my model and BoTorch? |
 
-New here? Run the two examples first: the [quickstart](../examples/quickstart/README.md), then
-[unknown_bias](../examples/unknown_bias/README.md).
+New here? Run the three examples first: the [quickstart](../examples/quickstart/README.md), then
+[unknown_bias](../examples/unknown_bias/README.md), then
+[uncertainty_on_params](../examples/uncertainty_on_params/README.md).
