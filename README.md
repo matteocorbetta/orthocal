@@ -142,3 +142,7 @@ uv run pytest
 
 The orthogonality condition comes from M. Plumlee (2017), *Bayesian calibration of inexact computer models*, Journal of the American Statistical
 Association, 112(519), 1274–1285.
+
+## License
+
+[MIT](LICENSE)
