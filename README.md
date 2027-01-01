@@ -119,6 +119,7 @@ orthocal is only in the two objects `OrthogonalBias`, created once, and `Orthogo
 | [quickstart](examples/quickstart/README.md) | **Start here.** The idea, step by step, with figures |
 | [unknown_bias](examples/unknown_bias/README.md) | When you know nothing about the bias |
 | [uncertainty_on_params](examples/uncertainty_on_params/README.md) | How sure are we of the parameters, and of the prediction? |
+| [orthogonality_conditioning](examples/orthogonality_conditioning/README.md) | The math behind it, on a problem so small that you can follow every number |
 | [Usage](docs/usage.md) | How to use it with your own model, and its limits |
 | [Orthogonality](docs/orthogonality.md) | The math |
 

@@ -70,7 +70,7 @@ class OrthogonalBias:
                              f"got {tuple(x.shape)} and {tuple(y.shape)}")
         self.n, self.q = self.y.shape
         self.scales = self._check_scales(scales)
-        hyperparameters.check(self.q, self.x.shape[1])
+        hyperparameters.check(self.q, self.x.shape[1]) # whether shapes checks out 
         self.hyperparameters = hyperparameters
         self.Q: Tensor | None = None            # no values, no decomposition
         self.members: list[OrthogonalBias] = []
